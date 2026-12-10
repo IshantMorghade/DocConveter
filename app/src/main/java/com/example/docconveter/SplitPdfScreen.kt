@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.graphics.pdf.PdfRenderer
+import android.provider.OpenableColumns
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -129,17 +130,15 @@ fun SplitPdfScreen(
             pageRange = ""
             errorMessage = ""
 
-            pdfName = uri.lastPathSegment
-                ?.substringAfterLast('/')
-                ?: "Selected PDF"
-
             scope.launch {
-
                 isLoading = true
 
                 try {
-                    val pageCount = withContext(Dispatchers.IO) {
+                    pdfName = withContext(Dispatchers.IO) {
+                        getPdfDisplayName(context, uri)
+                    }
 
+                    val pageCount = withContext(Dispatchers.IO) {
                         val descriptor =
                             context.contentResolver.openFileDescriptor(uri, "r")
                                 ?: throw Exception("Unable to open this PDF.")
@@ -158,13 +157,11 @@ fun SplitPdfScreen(
                     }
 
                 } catch (e: Exception) {
-
                     errorMessage = e.localizedMessage
                         ?: "Unable to read the selected PDF."
 
                     selectedPdf = null
                     totalPages = 0
-
                     showErrorDialog = true
 
                 } finally {
@@ -242,15 +239,6 @@ fun SplitPdfScreen(
             }
         }
     }
-
-    MaterialTheme(
-        colorScheme = lightColorScheme(
-            primary = Color(0xFF3157D5),
-            background = Color(0xFFF6F7FB),
-            surface = Color.White
-        )
-    ) {
-
 
         Scaffold(
             topBar = {
@@ -463,7 +451,6 @@ fun SplitPdfScreen(
                 }
             }
         }
-    }
 
     if (showSuccessDialog) {
 
@@ -546,5 +533,32 @@ fun SplitPdfScreen(
                 }
             }
         )
+    }
+}
+
+private fun getPdfDisplayName(
+    context: android.content.Context,
+    uri: Uri
+): String {
+    return try {
+        context.contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+            val nameColumn = cursor.getColumnIndex(
+                OpenableColumns.DISPLAY_NAME
+            )
+
+            if (cursor.moveToFirst() && nameColumn != -1) {
+                cursor.getString(nameColumn)
+            } else {
+                null
+            }
+        } ?: "Selected PDF"
+    } catch (e: Exception) {
+        "Selected PDF"
     }
 }
