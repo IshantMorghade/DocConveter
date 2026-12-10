@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import android.provider.OpenableColumns
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Delete
@@ -24,6 +25,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
@@ -42,6 +46,12 @@ fun MergePdfScreen(
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    val outputFileName = remember {
+        "DocConveter_Merged_" +
+                SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault())
+                    .format(Date()) +
+                ".pdf"
+    }
 
     val selectedPdfs = remember {
         mutableStateListOf<Uri>()
@@ -315,15 +325,23 @@ fun MergePdfScreen(
                                         modifier = Modifier.width(12.dp)
                                     )
 
+                                    val displayName by produceState(
+                                        initialValue = "Loading filename...",
+                                        key1 = uri
+                                    ) {
+                                        value = withContext(Dispatchers.IO) {
+                                            getPdfDisplayName(context, uri)
+                                        }
+                                    }
+
                                     Text(
-                                        text = uri.lastPathSegment
-                                            ?.substringAfterLast('/')
-                                            ?: "Selected PDF",
+                                        text = displayName,
                                         modifier = Modifier.weight(1f),
                                         fontSize = 13.sp,
                                         maxLines = 2,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
+
 
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically
@@ -400,9 +418,7 @@ fun MergePdfScreen(
                     onClick = {
                         pendingPdfs = selectedPdfs.toList()
 
-                        savePdfLauncher.launch(
-                            "DocConveter_Merged.pdf"
-                        )
+                        savePdfLauncher.launch(outputFileName)
                     },
                     enabled = selectedPdfs.size >= 2 && !isMerging,
                     modifier = Modifier
@@ -448,7 +464,7 @@ fun MergePdfScreen(
             },
             text = {
                 Text(
-                    "Your merged PDF has been saved as DocConveter_Merged.pdf."
+                    "Your merged PDF has been saved as $outputFileName."
                 )
             },
             confirmButton = {
@@ -514,5 +530,34 @@ fun MergePdfScreen(
                 }
             }
         )
+    }
+}
+
+private fun getPdfDisplayName(
+    context: android.content.Context,
+    uri: Uri
+): String {
+    return try {
+        context.contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+
+            val nameColumn = cursor.getColumnIndex(
+                OpenableColumns.DISPLAY_NAME
+            )
+
+            if (cursor.moveToFirst() && nameColumn != -1) {
+                cursor.getString(nameColumn)
+            } else {
+                null
+            }
+        } ?: "Selected PDF"
+
+    } catch (e: Exception) {
+        "Selected PDF"
     }
 }
