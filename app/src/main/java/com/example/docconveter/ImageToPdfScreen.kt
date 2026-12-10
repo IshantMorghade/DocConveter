@@ -10,6 +10,8 @@ import android.graphics.RectF
 import android.graphics.Paint
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
+import androidx.exifinterface.media.ExifInterface
+import android.graphics.Matrix
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -56,14 +58,16 @@ fun ImageToPdfScreen(
         mutableStateOf<Uri?>(null)
     }
 
+
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNotEmpty()) {
-            selectedImages = uris
-            statusMessage = ""
+            selectedImages = (selectedImages + uris).distinct()
+            statusMessage = null
         }
     }
+
 
     val savePdfLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/pdf")
@@ -455,6 +459,7 @@ private fun createPdfFromImages(
 
 
 
+
 private fun decodeImage(
     context: Context,
     uri: Uri
@@ -467,6 +472,7 @@ private fun decodeImage(
             "Cannot open image. Provider: ${uri.authority}"
         )
 
+    // Read image dimensions without decoding the full bitmap.
     val bounds = BitmapFactory.Options().apply {
         inJustDecodeBounds = true
     }
@@ -482,6 +488,7 @@ private fun decodeImage(
         "Unsupported or corrupted image: ${uri.lastPathSegment}"
     }
 
+    // Decode the image with the existing sampling strategy.
     val options = BitmapFactory.Options().apply {
         inSampleSize = calculateSampleSize(
             bounds.outWidth,
@@ -490,7 +497,7 @@ private fun decodeImage(
         inPreferredConfig = Bitmap.Config.ARGB_8888
     }
 
-    return BitmapFactory.decodeByteArray(
+    val decodedBitmap = BitmapFactory.decodeByteArray(
         imageBytes,
         0,
         imageBytes.size,
@@ -498,6 +505,77 @@ private fun decodeImage(
     ) ?: throw IllegalStateException(
         "Unable to decode image: ${uri.lastPathSegment}"
     )
+
+    // Read EXIF orientation metadata.
+    val orientation = runCatching {
+        ExifInterface(imageBytes.inputStream())
+            .getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_UNDEFINED
+            )
+    }.getOrDefault(ExifInterface.ORIENTATION_UNDEFINED)
+
+    val matrix = Matrix()
+
+    // Apply the correct transformation.
+    when (orientation) {
+
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> {
+            matrix.setScale(-1f, 1f)
+        }
+
+        ExifInterface.ORIENTATION_ROTATE_180 -> {
+            matrix.setRotate(180f)
+        }
+
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> {
+            matrix.setRotate(180f)
+            matrix.postScale(-1f, 1f)
+        }
+
+        ExifInterface.ORIENTATION_TRANSPOSE -> {
+            matrix.setRotate(90f)
+            matrix.postScale(-1f, 1f)
+        }
+
+        ExifInterface.ORIENTATION_ROTATE_90 -> {
+            matrix.setRotate(90f)
+        }
+
+        ExifInterface.ORIENTATION_TRANSVERSE -> {
+            matrix.setRotate(-90f)
+            matrix.postScale(-1f, 1f)
+        }
+
+        ExifInterface.ORIENTATION_ROTATE_270 -> {
+            matrix.setRotate(-90f)
+        }
+
+        else -> {
+            // Normal or undefined orientation.
+            return decodedBitmap
+        }
+    }
+
+    // Create the correctly oriented bitmap.
+    return try {
+        Bitmap.createBitmap(
+            decodedBitmap,
+            0,
+            0,
+            decodedBitmap.width,
+            decodedBitmap.height,
+            matrix,
+            true
+        ).also { correctedBitmap ->
+            if (correctedBitmap !== decodedBitmap) {
+                decodedBitmap.recycle()
+            }
+        }
+    } catch (exception: Exception) {
+        decodedBitmap.recycle()
+        throw exception
+    }
 }
 
 private fun calculateSampleSize(

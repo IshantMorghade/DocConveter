@@ -64,7 +64,9 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
 
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+    implementation("androidx.exifinterface:exifinterface:1.4.1")
 
     // Advanced PDF Compression API
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
 }
