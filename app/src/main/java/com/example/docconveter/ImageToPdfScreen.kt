@@ -10,6 +10,13 @@ import android.graphics.RectF
 import android.graphics.Paint
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import android.util.Log
 import androidx.exifinterface.media.ExifInterface
 import android.graphics.Matrix
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -219,24 +226,65 @@ fun ImageToPdfScreen(
                     if (selectedImages.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(15.dp))
 
-                        selectedImages.forEachIndexed { index, _ ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Image ${index + 1}",
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f)
-                                )
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 300.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            itemsIndexed(
+                                items = selectedImages,
+                                key = { _, uri -> uri.toString() }
+                            ) { index, uri ->
 
-                                Text(
-                                    text = "Selected",
-                                    color = Color(0xFF16A34A),
-                                    fontSize = 12.sp
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    SelectedImageThumbnail(
+                                        uri = uri,
+                                        modifier = Modifier
+                                            .size(68.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                    )
+
+                                    Spacer(modifier = Modifier.width(14.dp))
+
+                                    Column(
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(
+                                            text = "Image ${index + 1}",
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+
+                                        Text(
+                                            text = "Selected",
+                                            color = Color(0xFF16A34A),
+                                            fontSize = 12.sp
+                                        )
+                                    }
+
+                                    IconButton(
+                                        onClick = {
+                                            selectedImages = selectedImages.filterIndexed { itemIndex, _ ->
+                                                itemIndex != index
+                                            }
+                                            statusMessage = null
+                                        },
+                                        enabled = !isProcessing
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = "Remove image ${index + 1}",
+                                            tint = Color(0xFFD32F2F)
+                                        )
+                                    }
+                                }
                             }
                         }
 
@@ -246,7 +294,8 @@ fun ImageToPdfScreen(
                             onClick = {
                                 selectedImages = emptyList()
                                 statusMessage = null
-                            }
+                            },
+                            enabled = !isProcessing
                         ) {
                             Icon(
                                 Icons.Default.Delete,
@@ -257,6 +306,7 @@ fun ImageToPdfScreen(
                         }
                     } else {
                         Spacer(modifier = Modifier.height(8.dp))
+
                         Text(
                             text = "No images selected yet",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -369,6 +419,185 @@ fun ImageToPdfScreen(
     }
 }
 
+@Composable
+private fun SelectedImageThumbnail(
+    uri: Uri,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+
+    val thumbnail by produceState<Bitmap?>(
+        initialValue = null,
+        key1 = uri
+    ) {
+        val loadedBitmap = withContext(Dispatchers.IO) {
+            runCatching {
+                decodeThumbnail(context, uri)
+            }.getOrNull()
+        }
+
+        value = loadedBitmap
+
+        awaitDispose {
+            loadedBitmap?.takeIf { !it.isRecycled }?.recycle()
+        }
+    }
+
+    if (thumbnail != null && !thumbnail!!.isRecycled) {
+        Image(
+            bitmap = thumbnail!!.asImageBitmap(),
+            contentDescription = "Selected image thumbnail",
+            modifier = modifier,
+            contentScale = ContentScale.Crop
+        )
+    } else {
+        Box(
+            modifier = modifier.background(
+                MaterialTheme.colorScheme.surfaceVariant,
+                RoundedCornerShape(10.dp)
+            ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.AddPhotoAlternate,
+                contentDescription = "Image preview unavailable",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+private fun decodeThumbnail(
+    context: Context,
+    uri: Uri,
+    maxSize: Int = 240
+): Bitmap? {
+    val resolver = context.contentResolver
+
+    try {
+        val bounds = BitmapFactory.Options().apply {
+            inJustDecodeBounds = true
+        }
+
+        val boundsDecoded = resolver.openInputStream(uri)?.use { input ->
+            BitmapFactory.decodeStream(input, null, bounds)
+        }
+
+        if (boundsDecoded == null &&
+            (bounds.outWidth <= 0 || bounds.outHeight <= 0)
+        ) {
+            Log.e(
+                "DocConveterThumbnail",
+                "Unable to read image dimensions: $uri"
+            )
+            return null
+        }
+
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            Log.e("DocConveterThumbnail", "Invalid dimensions: $uri")
+            return null
+        }
+
+        var sampleSize = 1
+
+        while (
+            maxOf(
+                bounds.outWidth / (sampleSize * 2),
+                bounds.outHeight / (sampleSize * 2)
+            ) >= maxSize
+        ) {
+            sampleSize *= 2
+        }
+
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+
+        val bitmap = resolver.openInputStream(uri)?.use { input ->
+            BitmapFactory.decodeStream(input, null, options)
+        }
+
+        if (bitmap == null) {
+            Log.e(
+                "DocConveterThumbnail",
+                "Bitmap decoding returned null: $uri"
+            )
+            return null
+        }
+
+        val orientation = runCatching {
+            resolver.openInputStream(uri)?.use { input ->
+                ExifInterface(input).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_UNDEFINED
+                )
+            } ?: ExifInterface.ORIENTATION_UNDEFINED
+        }.getOrElse {
+            Log.w(
+                "DocConveterThumbnail",
+                "Could not read EXIF orientation: $uri",
+                it
+            )
+            ExifInterface.ORIENTATION_UNDEFINED
+        }
+
+        val matrix = Matrix()
+
+        when (orientation) {
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL ->
+                matrix.setScale(-1f, 1f)
+
+            ExifInterface.ORIENTATION_ROTATE_180 ->
+                matrix.setRotate(180f)
+
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> {
+                matrix.setRotate(180f)
+                matrix.postScale(-1f, 1f)
+            }
+
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.setRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+
+            ExifInterface.ORIENTATION_ROTATE_90 ->
+                matrix.setRotate(90f)
+
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.setRotate(-90f)
+                matrix.postScale(-1f, 1f)
+            }
+
+            ExifInterface.ORIENTATION_ROTATE_270 ->
+                matrix.setRotate(-90f)
+
+            else -> return bitmap
+        }
+
+        return Bitmap.createBitmap(
+            bitmap,
+            0,
+            0,
+            bitmap.width,
+            bitmap.height,
+            matrix,
+            true
+        ).also { corrected ->
+            if (corrected !== bitmap) {
+                bitmap.recycle()
+            }
+        }
+
+    } catch (e: Exception) {
+        Log.e(
+            "DocConveterThumbnail",
+            "Thumbnail loading failed for: $uri",
+            e
+        )
+        return null
+    }
+}
 private fun createPdfFromImages(
     context: Context,
     imageUris: List<Uri>,
