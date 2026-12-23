@@ -1,3 +1,4 @@
+
 package com.example.docconveter
 
 import kotlinx.coroutines.Dispatchers
@@ -12,13 +13,13 @@ import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
 
 private const val COMPRESSION_API_URL =
-    "http://192.168.1.204:8000/compress"
+    "http://192.168.1.205:8000/compress"
 
 private val compressionHttpClient = OkHttpClient.Builder()
     .connectTimeout(30, TimeUnit.SECONDS)
     .writeTimeout(120, TimeUnit.SECONDS)
-    .readTimeout(120, TimeUnit.SECONDS)
-    .callTimeout(180, TimeUnit.SECONDS)
+    .readTimeout(300, TimeUnit.SECONDS)
+    .callTimeout(360, TimeUnit.SECONDS)
     .build()
 
 suspend fun compressPdfWithApi(
@@ -30,56 +31,65 @@ suspend fun compressPdfWithApi(
         "The selected PDF is empty or unavailable."
     }
 
-    val requestBody = MultipartBody.Builder()
-        .setType(MultipartBody.FORM)
-        .addFormDataPart(
-            "file",
-            inputFile.name,
-            inputFile.asRequestBody("application/pdf".toMediaType())
-        )
-        .build()
-
-    val request = Request.Builder()
-        .url(COMPRESSION_API_URL)
-        .post(requestBody)
-        .build()
-
-    compressionHttpClient.newCall(request).execute().use { response ->
-
-        if (!response.isSuccessful) {
-            val errorBody = response.body?.string().orEmpty()
-
-            throw Exception(
-                "Compression server error (${response.code}): " +
-                        errorBody.take(300)
+    try {
+        val requestBody = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart(
+                "file",
+                inputFile.name,
+                inputFile.asRequestBody("application/pdf".toMediaType())
             )
-        }
+            .build()
 
-        val body = response.body
-            ?: throw Exception("The server returned an empty response.")
+        val request = Request.Builder()
+            .url(COMPRESSION_API_URL)
+            .post(requestBody)
+            .build()
 
-        outputFile.parentFile?.mkdirs()
+        compressionHttpClient.newCall(request).execute().use { response ->
 
-        body.byteStream().use { input ->
-            FileOutputStream(outputFile).use { output ->
-                input.copyTo(output)
+            if (!response.isSuccessful) {
+                val errorBody = response.body?.string().orEmpty()
+
+                throw Exception(
+                    "Compression server error (${response.code}): " +
+                            errorBody.take(300)
+                )
+            }
+
+            val body = response.body
+                ?: throw Exception("The server returned an empty response.")
+
+            outputFile.parentFile?.mkdirs()
+
+            body.byteStream().use { input ->
+                FileOutputStream(outputFile).use { output ->
+                    input.copyTo(output)
+                }
+            }
+
+            if (!outputFile.exists() || outputFile.length() < 5L) {
+                throw Exception("The server returned an invalid PDF.")
+            }
+
+            val header = outputFile.inputStream().use {
+                ByteArray(5).also { bytes ->
+                    it.read(bytes)
+                }
+            }
+
+            if (!header.contentEquals("%PDF-".toByteArray())) {
+                throw Exception("The server response is not a valid PDF.")
             }
         }
+    } catch (e: Exception) {
+        android.util.Log.e(
+            "DocConveterAPI",
+            "Advanced compression failed: ${e.javaClass.name}: ${e.message}",
+            e
+        )
 
-        if (!outputFile.exists() || outputFile.length() < 5L) {
-            outputFile.delete()
-            throw Exception("The server returned an invalid PDF.")
-        }
-
-        val header = outputFile.inputStream().use {
-            ByteArray(5).also { bytes ->
-                it.read(bytes)
-            }
-        }
-
-        if (!header.contentEquals("%PDF-".toByteArray())) {
-            outputFile.delete()
-            throw Exception("The server response is not a valid PDF.")
-        }
+        outputFile.delete()
+        throw e
     }
 }
